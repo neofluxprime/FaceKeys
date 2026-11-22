@@ -3,11 +3,11 @@ A hands-free virtual keyboard controlled by facial gestures using computer visio
 
 ## About the Project
 
-FaceKeys is an accessibility-inspired computer vision project that explores how facial gestures can be used to interact with a virtual keyboard without using physical hands.
+FaceKeys is an accessibility-inspired computer vision project that explores how facial gestures can be used to interact with a virtual keyboard without using physical hands. It is an undergraduate proof-of-concept, not a clinically validated assistive technology.
 
-The goal is to recognize gestures such as head tilts, eyebrow raises, and deliberate eye closure to navigate and select characters.
+The goal is to recognize gestures such as head tilts, a small nod down, and leaning in toward the camera to navigate and select characters. The gestures were chosen to be subtle, comfortable to repeat many times, and discreet enough for public use — no sustained eye closure and no exaggerated mouth movements.
 
-**Current stage:** Webcam capture and facial landmark detection.
+**Current stage:** A trained gesture-recognition model (Random Forest) running live from a webcam. Virtual keyboard integration is the next step.
 
 ## Technologies
 
@@ -15,6 +15,7 @@ The goal is to recognize gestures such as head tilts, eyebrow raises, and delibe
 * **OpenCV** — Webcam capture and video processing
 * **MediaPipe Face Landmarker** — Facial landmark detection
 * **NumPy** — Numerical calculations
+* **scikit-learn** — Random Forest gesture classifier
 
 ## Getting Started
 
@@ -76,16 +77,39 @@ MediaPipe will detect facial landmarks and display them as green dots on the web
 
 Press **Q** to quit.
 
+### 7. Run the live gesture demo
+
+```powershell
+python facekeys_live.py
+```
+
+Sit still and face the camera for the 3-second calibration — the system measures your resting face geometry, and gestures are recognized relative to it. Then:
+
+* **Tilt head left** — Row 1
+* **Tilt head right** — Row 2
+* **Nod down** — Row 3
+* **Lean in** — Select
+
+Press **Q** to quit, **C** to recalibrate. Tip: calibrate at your natural sitting distance — if you sit closer than your calibration posture, the lean-in gesture has less room to register.
+
+## Models
+
+`facekeys_rf_startup3.joblib` is the deployable model, and `facekeys_live.py` loads it by default. It is a Random Forest trained on the UPNA Head Pose Database (Ariz et al., 2016; CC BY-NC-SA 4.0, non-commercial scientific use). Each frame is converted to facial-geometry measurements expressed as ratios to a 3-second personal calibration, so the same model adapts to a new user without retraining.
+
+Results (leave-one-subject-out — each test person was entirely unseen during training):
+
+* Accuracy **0.957**, macro-F1 **0.896**
+* SELECT F1 **0.860**, ROW_3 F1 **0.667**
+
+Full details in `training_report_startup3.txt`.
+
 ## Project Roadmap
 
 * [x] Set up GitHub repository and Python environment
 * [x] Implement webcam capture
 * [x] Implement facial landmark detection
-* [ ] Extract facial features
-* [ ] Recognize facial gestures
+* [x] Extract facial features
+* [x] Recognize facial gestures (trained model, verified live)
 * [ ] Build virtual keyboard interface
 * [ ] Integrate gestures with keyboard controls
 * [ ] Test and improve reliability
-
-
-

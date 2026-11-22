@@ -1,0 +1,68 @@
+Loaded 10 CSVs, 7793 rows, 58 features
+Rows per class: NEUTRAL=6189, ROW_1=348, ROW_2=604, ROW_3=229, SELECT=423
+Users present: [np.int64(1), np.int64(2), np.int64(3), np.int64(4), np.int64(5), np.int64(6), np.int64(7), np.int64(8), np.int64(9), np.int64(10)]
+
+====================================================================
+LEAVE-ONE-SUBJECT-OUT (train on 9 users, test on the held-out user)
+====================================================================
+Calibration-window exclusion ON: each held-out user's rows with frame <= 90 (their first 3 s) are excluded from scoring, matching diagnose_row3_calibration.py — a real startup session never scores the frames its baseline came from. Training rows are unchanged.
+
+  held-out User_01:   544 rows scored (278 calibration-window rows excluded)   accuracy 0.983   macro-F1 0.954
+  held-out User_02:   537 rows scored (277 calibration-window rows excluded)   accuracy 0.991   macro-F1 0.773
+  held-out User_03:   499 rows scored (258 calibration-window rows excluded)   accuracy 0.954   macro-F1 0.898
+  held-out User_04:   530 rows scored (244 calibration-window rows excluded)   accuracy 0.991   macro-F1 0.784
+  held-out User_05:   580 rows scored (241 calibration-window rows excluded)   accuracy 0.978   macro-F1 0.883
+  held-out User_06:   589 rows scored (285 calibration-window rows excluded)   accuracy 0.978   macro-F1 0.790
+  held-out User_07:   483 rows scored (272 calibration-window rows excluded)   accuracy 0.950   macro-F1 0.927
+  held-out User_08:   469 rows scored (292 calibration-window rows excluded)   accuracy 0.970   macro-F1 0.968
+  held-out User_09:   532 rows scored (290 calibration-window rows excluded)   accuracy 0.968   macro-F1 0.871
+  held-out User_10:   367 rows scored (226 calibration-window rows excluded)   accuracy 0.733   macro-F1 0.726
+
+  LOSO mean accuracy 0.950   mean macro-F1 0.857
+
+Aggregate confusion matrix (rows = true, cols = predicted):
+               NEUTRAL    ROW_1    ROW_2    ROW_3   SELECT
+    NEUTRAL       3786        0        0       88       37
+      ROW_1          3      185        0        0        0
+      ROW_2          1        0      531        0        0
+      ROW_3         41        3        0      145       12
+     SELECT         32        0        3        1      262
+
+Per-class scores from the aggregate matrix:
+              precision    recall  f1-score   support
+
+     NEUTRAL      0.980     0.968     0.974      3911
+       ROW_1      0.984     0.984     0.984       188
+       ROW_2      0.994     0.998     0.996       532
+       ROW_3      0.620     0.721     0.667       201
+      SELECT      0.842     0.879     0.860       298
+
+    accuracy                          0.957      5130
+   macro avg      0.884     0.910     0.896      5130
+weighted avg      0.960     0.957     0.958      5130
+
+Reference only — random 80/20 split (same users on both sides, OPTIMISTIC): accuracy 0.992
+
+Final model (trained on all users) saved -> facekeys_rf.joblib
+
+Top 15 features by importance:
+              lm10_x: 0.0627
+   face_height_ratio: 0.0622
+        roll_eye_deg: 0.0609
+              lm14_x: 0.0596
+              lm13_x: 0.0527
+     face_area_ratio: 0.0485
+             lm152_x: 0.0455
+     inter_eye_ratio: 0.0431
+    face_width_ratio: 0.0408
+             lm291_y: 0.0396
+               lm6_x: 0.0369
+       nose_offset_y: 0.0318
+              lm14_y: 0.0316
+             lm152_y: 0.0285
+             lm454_y: 0.0281
+
+How to read this: LOSO macro-F1 is your headline number. Check the
+confusion matrix for WHERE errors go — gestures confused with NEUTRAL
+cost a retry; gestures confused with each other cost wrong rows;
+anything predicted as SELECT when it wasn't is the expensive error.

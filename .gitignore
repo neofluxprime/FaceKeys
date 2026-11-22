@@ -221,3 +221,23 @@ __marimo__/
 
 # MediaPipe pretrained models
 models/*.task
+
+upna_inspection_output/
+*.jpg
+
+# ==========================================
+# FaceKeys generated files
+# ==========================================
+
+# Generated feature datasets
+features_user*.csv
+features_ratio/
+features_startup3/
+label_counts_by_video.csv
+
+# Experimental and duplicate models
+facekeys_rf.joblib
+facekeys_rf_oracle.joblib
+
+# Local editor settings
+.vscode/

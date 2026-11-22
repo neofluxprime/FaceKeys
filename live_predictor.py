@@ -1,0 +1,168 @@
+"""
+live_predictor.py — FaceKeys: turn the trained Random Forest into a live
+gesture stream for the scanning keyboard.
+
+The offline model answers "what does THIS frame look like?" — per-frame,
+no memory. A keyboard needs "the user just DID a gesture": one event per
+intentional gesture, nothing for a held pose, nothing while the user is
+returning to neutral. That temporal layer lives here, plus the piece
+that makes the ratio model work live: per-user calibration.
+
+Pipeline per frame (your webcam loop supplies the landmarks):
+    landmarks -> compute_features()          (from build_upna_features.py)
+              -> GestureStream.update(feats) (this file)
+              -> "ROW_1" / "ROW_2" / "ROW_3" / "SELECT" event, or None
+
+Calibration (do this once at startup, ~3 s): the user sits in their
+normal posture looking at the screen while you collect compute_features
+dicts and pass them to calibrate(). Their median inter-eye / face width
+/ face height become the baseline, and every later frame's scale is
+expressed as a ratio to it — exactly the conversion add_scale_ratios.py
+applied to the training data (inter_eye_ratio, face_width_ratio,
+face_height_ratio, face_area_ratio; the absolute pixel columns are
+dropped, because the saved model was trained without them).
+
+Firing rules (starting values, tune on the real webcam):
+  * probabilities are averaged over the last `hold_seconds` (0.45 s) —
+    a gesture must be SUSTAINED, single-frame noise cannot fire;
+  * an event fires when the top non-NEUTRAL class's smoothed
+    probability reaches its threshold — `prob_threshold` (0.70) by
+    default, with per-class overrides in `class_thresholds` for
+    ROW_3 (0.45) and SELECT (0.50): transient, low-count classes whose
+    smoothed vote share peaks lower even when argmax is right
+    (Nov 16 live test);
+  * after firing, the stream LOCKS: nothing fires again until
+    `lockout_seconds` (1.0 s) have passed AND the smoothed prediction
+    is NEUTRAL again (return-to-neutral rearm) — a held lean is one
+    SELECT, not five.
+
+Usage sketch (mirrors demo_landmarks.py's loop):
+    stream = GestureStream("facekeys_rf.joblib")
+    # ... collect ~90 neutral frames' feature dicts into calib ...
+    stream.calibrate(calib)
+    # per frame:
+    feats = compute_features(landmarks, frame_w, frame_h)
+    event = stream.update(feats)          # timestamp optional
+    if event: keyboard.handle(event)      # your scanning UI
+    probs = stream.last_smoothed          # for a confidence readout
+
+Requires the facekeys_rf.joblib produced by training on the
+features_startup3 data (58 features) — the deployable startup-
+calibrated model. (features_ratio was the oracle upper bound, kept
+for the report, not for live use.) An absolute-feature model (57
+features) will fail the feature check loudly rather than predict
+garbage — retrain with --features-dir features_startup3 if you see
+that.
+"""
+
+from collections import deque
+
+import joblib
+import numpy as np
+
+SCALE_COLS = ["inter_eye_px", "face_width_px", "face_height_px"]
+RATIO_OF = {"inter_eye_px": "inter_eye_ratio",
+            "face_width_px": "face_width_ratio",
+            "face_height_px": "face_height_ratio"}
+CLASSES = ["NEUTRAL", "ROW_1", "ROW_2", "ROW_3", "SELECT"]
+
+
+class GestureStream:
+    def __init__(self, model_path, hold_seconds=0.45, prob_threshold=0.70,
+                 lockout_seconds=1.0, class_thresholds=None):
+        bundle = joblib.load(model_path)
+        self.model = bundle["model"]
+        self.feature_cols = list(bundle["feature_cols"])
+        self.classes = list(self.model.classes_)
+        if "inter_eye_ratio" not in self.feature_cols:
+            raise ValueError(
+                "This model was not trained on ratio features "
+                f"({len(self.feature_cols)} features). Retrain with: "
+                "python train_facekeys.py --features-dir features_startup3")
+        self.hold_seconds = hold_seconds
+        self.prob_threshold = prob_threshold
+        # Per-class fire thresholds (Nov 16 live test): ROW_3 and SELECT
+        # are transient gestures trained on far fewer rows (229 / 423 vs
+        # 6,189 NEUTRAL), so their smoothed vote share peaks near 0.50
+        # even when argmax is correct — a single 0.70 gate blocked every
+        # true fire while ROW_1/ROW_2 (holdable poses, more data) crossed
+        # it easily. ROW_3 gets the lowest bar: a false ROW_3 only moves
+        # the highlight. SELECT stays higher: a false SELECT types a
+        # letter, the costly error. Classes not listed use prob_threshold.
+        self.class_thresholds = {"ROW_3": 0.45, "SELECT": 0.50}
+        if class_thresholds:
+            self.class_thresholds.update(class_thresholds)
+        self.lockout_seconds = lockout_seconds
+        self.baseline = None            # set by calibrate()
+        self._buffer = deque()          # (timestamp, prob vector)
+        self._locked_since = None       # timestamp of last fired event
+        self.last_smoothed = None       # {class: prob} for UI readouts
+        self._t = 0.0                   # internal clock if none supplied
+
+    # ---------------------------------------------------------- calibration
+    def calibrate(self, feature_dicts):
+        """feature_dicts: compute_features() outputs captured while the
+        user sits neutral. Sets the scale baseline; returns it."""
+        if len(feature_dicts) < 10:
+            raise ValueError("Calibration needs at least 10 neutral frames.")
+        self.baseline = {c: float(np.median([f[c] for f in feature_dicts]))
+                         for c in SCALE_COLS}
+        # Same safeguard add_scale_ratios.py applies to its baselines:
+        # every later frame divides by these medians, so a zero / NaN /
+        # negative baseline would silently corrupt every ratio feature.
+        # Fail loudly at calibration time instead.
+        for name, value in self.baseline.items():
+            if not np.isfinite(value) or value <= 0:
+                raise ValueError(
+                    f"Invalid calibration baseline: {name} = {value}")
+        self._buffer.clear()
+        self._locked_since = None
+        return self.baseline
+
+    # ---------------------------------------------------------- per frame
+    def _model_row(self, feats):
+        row = dict(feats)
+        for c in SCALE_COLS:
+            row[RATIO_OF[c]] = feats[c] / self.baseline[c]
+        row["face_area_ratio"] = (
+            (feats["face_width_px"] * feats["face_height_px"])
+            / (self.baseline["face_width_px"] * self.baseline["face_height_px"]))
+        missing = [c for c in self.feature_cols if c not in row]
+        if missing:
+            raise KeyError(f"Feature dict is missing model features: {missing}")
+        return np.array([[row[c] for c in self.feature_cols]], dtype=float)
+
+    def update(self, feats, timestamp=None):
+        """Feed one frame's compute_features() dict. Returns an event
+        label ('ROW_1'...'SELECT') at the moment a gesture fires, else
+        None."""
+        if self.baseline is None:
+            raise RuntimeError("Call calibrate() with neutral frames first.")
+        if timestamp is None:
+            self._t += 1.0 / 30.0       # assume ~30 fps webcam
+            timestamp = self._t
+        probs = self.model.predict_proba(self._model_row(feats))[0]
+        self._buffer.append((timestamp, probs))
+        while self._buffer and self._buffer[0][0] < timestamp - self.hold_seconds:
+            self._buffer.popleft()
+        smoothed = np.mean([p for _, p in self._buffer], axis=0)
+        self.last_smoothed = {c: float(smoothed[self.classes.index(c)])
+                              for c in self.classes}
+        top = self.classes[int(np.argmax(smoothed))]
+        top_p = float(np.max(smoothed))
+        span = timestamp - self._buffer[0][0] if self._buffer else 0.0
+
+        if self._locked_since is not None:
+            locked_long_enough = timestamp - self._locked_since >= self.lockout_seconds
+            back_to_neutral = self.last_smoothed.get("NEUTRAL", 0.0) >= 0.5
+            if locked_long_enough and back_to_neutral:
+                self._locked_since = None
+                self._buffer.clear()
+            return None
+
+        threshold = self.class_thresholds.get(top, self.prob_threshold)
+        if (top != "NEUTRAL" and top_p >= threshold
+                and span >= 0.8 * self.hold_seconds):
+            self._locked_since = timestamp
+            return top
+        return None

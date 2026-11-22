@@ -1,0 +1,234 @@
+Loaded 10 CSVs, 7793 rows. ABS 57 feats, RATIO 58, GEOMETRY 54
+
+======================================================================
+Q1 — WHICH FEATURES COST ROW_3? (identical LOSO harness)
+======================================================================
+ABS (original 57, absolute scale):
+    accuracy 0.882   macro-F1 0.762   SELECT F1 0.092   ROW_3 F1 0.806   NEUTRAL->ROW_3 44   NEUTRAL->SELECT 444
+
+RATIO (58, oracle NEUTRAL-median baseline):
+    accuracy 0.957   macro-F1 0.887   SELECT F1 0.916   ROW_3 F1 0.557   NEUTRAL->ROW_3 203   NEUTRAL->SELECT 22
+
+GEOMETRY ONLY (54, no scale at all):
+    accuracy 0.909   macro-F1 0.697   SELECT F1 0.009   ROW_3 F1 0.544   NEUTRAL->ROW_3 220   NEUTRAL->SELECT 4
+
+----------------------------------------------------------------------
+Q1b — ANATOMY OF THE RATIO MODEL'S NEUTRAL -> ROW_3 ERRORS
+----------------------------------------------------------------------
+  NEUTRAL correctly called NEUTRAL: n=5964
+      GT Pitch (deg):  median -0.7   10-90 pct [-4.4, +2.7]
+      face_height_ratio  median 1.000
+      inter_eye_ratio    median 1.000
+      face_area_ratio    median 1.000
+  NEUTRAL wrongly called ROW_3: n=203
+      GT Pitch (deg):  median +0.2   10-90 pct [-2.5, +2.3]
+      face_height_ratio  median 1.000
+      inter_eye_ratio    median 1.002
+      face_area_ratio    median 0.999
+  ROW_3 correctly called ROW_3: n=167
+      GT Pitch (deg):  median +16.5   10-90 pct [+12.8, +22.6]
+      face_height_ratio  median 0.937
+      inter_eye_ratio    median 1.015
+      face_area_ratio    median 0.947
+      Worst (user, video) sources of these errors:
+        User_10 video_07: 32
+        User_10 video_06: 31
+        User_10 video_10: 25
+        User_10 video_08: 21
+        User_10 video_03: 19
+        User_10 video_02: 16
+        User_10 video_05: 14
+        User_10 video_04: 13
+  Read: GT Pitch medians near +7 for the errors = boundary frames
+  (labels end at 7 deg, ROW_3 begins at 12). Pitch near 0 with
+  nod-like height ratios = a feature artefact. Different fixes.
+
+======================================================================
+Q2 — LABEL-FREE STARTUP CALIBRATION (baseline = first K sampled
+     rows of each video; those rows excluded from test scoring)
+======================================================================
+RATIO + startup baseline K=10 (~1 s of video):
+    accuracy 0.953   macro-F1 0.891   SELECT F1 0.820   ROW_3 F1 0.676   NEUTRAL->ROW_3 108   NEUTRAL->SELECT 61
+
+RATIO + startup baseline K=30 (~3 s of video):
+    accuracy 0.952   macro-F1 0.871   SELECT F1 0.728   ROW_3 F1 0.669   NEUTRAL->ROW_3 56   NEUTRAL->SELECT 53
+
+Compare against RATIO-oracle above: SELECT F1 holding up means the
+live calibration procedure is validated and THESE are the numbers
+to quote; a collapse means calibration is the next problem to solve.
+
+======================================================================
+PER-PARTICIPANT CONFUSION MATRICES
+======================================================================
+-- RATIO / oracle baseline --
+  User_01: accuracy 0.991  macro-F1 0.982  (rows: 822)
+  User_01
+                 NEUTRAL    ROW_1    ROW_2    ROW_3   SELECT
+      NEUTRAL        624        0        0        0        0
+        ROW_1          0       10        0        0        0
+        ROW_2          0        0      122        0        0
+        ROW_3          0        0        0       18        0
+       SELECT          5        0        2        0       41
+  User_02: accuracy 0.998  macro-F1 0.792  (rows: 814)
+  User_02
+                 NEUTRAL    ROW_1    ROW_2    ROW_3   SELECT
+      NEUTRAL        699        0        0        0        0
+        ROW_1          0       38        0        0        0
+        ROW_2          0        0       42        0        0
+        ROW_3          0        0        0        0        0
+       SELECT          1        0        1        0       33
+  User_03: accuracy 0.996  macro-F1 0.980  (rows: 757)
+  User_03
+                 NEUTRAL    ROW_1    ROW_2    ROW_3   SELECT
+      NEUTRAL        655        0        0        0        0
+        ROW_1          0       21        0        0        0
+        ROW_2          0        0       48        0        0
+        ROW_3          3        0        0       14        0
+       SELECT          0        0        0        0       16
+  User_04: accuracy 0.997  macro-F1 0.982  (rows: 774)
+  User_04
+                 NEUTRAL    ROW_1    ROW_2    ROW_3   SELECT
+      NEUTRAL        585        0        0        0        1
+        ROW_1          0       38        0        0        0
+        ROW_2          0        0      107        0        0
+        ROW_3          0        0        0        8        0
+       SELECT          0        0        0        1       34
+  User_05: accuracy 0.981  macro-F1 0.940  (rows: 821)
+  User_05
+                 NEUTRAL    ROW_1    ROW_2    ROW_3   SELECT
+      NEUTRAL        682        0        0        0        0
+        ROW_1          3       27        0        0        0
+        ROW_2          0        0       30        0        0
+        ROW_3          3        3        0       41        0
+       SELECT          7        0        0        0       25
+  User_06: accuracy 0.970  macro-F1 0.773  (rows: 874)
+  User_06
+                 NEUTRAL    ROW_1    ROW_2    ROW_3   SELECT
+      NEUTRAL        692        0        0        0       13
+        ROW_1          0       51        0        0        0
+        ROW_2          0        0       40        0        0
+        ROW_3          9        0        0        0        0
+       SELECT          4        0        0        0       65
+  User_07: accuracy 0.948  macro-F1 0.908  (rows: 755)
+  User_07
+                 NEUTRAL    ROW_1    ROW_2    ROW_3   SELECT
+      NEUTRAL        550        0        0        0        0
+        ROW_1          0       15        0        0        0
+        ROW_2          1        0       52        0        0
+        ROW_3         25        0        0       30        5
+       SELECT          8        0        0        0       69
+  User_08: accuracy 0.982  macro-F1 0.978  (rows: 761)
+  User_08
+                 NEUTRAL    ROW_1    ROW_2    ROW_3   SELECT
+      NEUTRAL        536        0        0        0        3
+        ROW_1          0       72        0        0        0
+        ROW_2          1        0       51        0        0
+        ROW_3          0        0        0       22        0
+       SELECT         10        0        0        0       66
+  User_09: accuracy 0.981  macro-F1 0.908  (rows: 822)
+  User_09
+                 NEUTRAL    ROW_1    ROW_2    ROW_3   SELECT
+      NEUTRAL        642        0        0        0        1
+        ROW_1          0       46        0        0        0
+        ROW_2          0        0       83        0        0
+        ROW_3         11        0        0       13        3
+       SELECT          1        0        0        0       22
+  User_10: accuracy 0.651  macro-F1 0.754  (rows: 593)
+  User_10
+                 NEUTRAL    ROW_1    ROW_2    ROW_3   SELECT
+      NEUTRAL        299        0        0      203        4
+        ROW_1          0       27        0        0        0
+        ROW_2          0        0       27        0        0
+        ROW_3          0        0        0       21        0
+       SELECT          0        0        0        0       12
+
+-- RATIO / startup baseline K=30 --
+  User_01: accuracy 0.968  macro-F1 0.697  (rows: 462)
+  User_01
+                 NEUTRAL    ROW_1    ROW_2    ROW_3   SELECT
+      NEUTRAL        329        0        0        0        4
+        ROW_1          0        0        0        0        0
+        ROW_2          0        0       93        0        0
+        ROW_3          0        0        0       17        0
+       SELECT          9        0        2        0        8
+  User_02: accuracy 0.980  macro-F1 0.736  (rows: 454)
+  User_02
+                 NEUTRAL    ROW_1    ROW_2    ROW_3   SELECT
+      NEUTRAL        373        0        0        0        0
+        ROW_1          0       35        0        0        0
+        ROW_2          0        0       26        0        0
+        ROW_3          0        0        0        0        0
+       SELECT          8        0        1        0       11
+  User_03: accuracy 0.932  macro-F1 0.873  (rows: 397)
+  User_03
+                 NEUTRAL    ROW_1    ROW_2    ROW_3   SELECT
+      NEUTRAL        306        0        0        0       26
+        ROW_1          0        7        0        0        0
+        ROW_2          0        0       37        0        0
+        ROW_3          1        0        0        9        0
+       SELECT          0        0        0        0       11
+  User_04: accuracy 0.964  macro-F1 0.749  (rows: 414)
+  User_04
+                 NEUTRAL    ROW_1    ROW_2    ROW_3   SELECT
+      NEUTRAL        290        0        0        0       13
+        ROW_1          0       16        0        0        0
+        ROW_2          0        0       68        0        0
+        ROW_3          0        0        0        0        0
+       SELECT          2        0        0        0       25
+  User_05: accuracy 0.983  macro-F1 0.570  (rows: 461)
+  User_05
+                 NEUTRAL    ROW_1    ROW_2    ROW_3   SELECT
+      NEUTRAL        403        0        0        0        0
+        ROW_1          0        0        0        0        0
+        ROW_2          0        0       26        0        0
+        ROW_3          5        3        0       24        0
+       SELECT          0        0        0        0        0
+  User_06: accuracy 0.963  macro-F1 0.775  (rows: 514)
+  User_06
+                 NEUTRAL    ROW_1    ROW_2    ROW_3   SELECT
+      NEUTRAL        405        0        0        0        0
+        ROW_1          0       19        0        0        0
+        ROW_2          0        0       28        0        0
+        ROW_3          9        0        0        0        0
+       SELECT         10        0        0        0       43
+  User_07: accuracy 0.975  macro-F1 0.766  (rows: 395)
+  User_07
+                 NEUTRAL    ROW_1    ROW_2    ROW_3   SELECT
+      NEUTRAL        304        0        0        0        0
+        ROW_1          0        0        0        0        0
+        ROW_2          0        0       22        0        0
+        ROW_3          4        0        0       28        0
+       SELECT          6        0        0        0       31
+  User_08: accuracy 0.953  macro-F1 0.940  (rows: 401)
+  User_08
+                 NEUTRAL    ROW_1    ROW_2    ROW_3   SELECT
+      NEUTRAL        288        0        0        0        2
+        ROW_1          0       22        0        0        0
+        ROW_2          1        0       44        0        0
+        ROW_3          0        0        0        2        0
+       SELECT         16        0        0        0       26
+  User_09: accuracy 0.968  macro-F1 0.752  (rows: 468)
+  User_09
+                 NEUTRAL    ROW_1    ROW_2    ROW_3   SELECT
+      NEUTRAL        345        0        0        0        0
+        ROW_1          0       28        0        0        0
+        ROW_2          0        0       68        0        0
+        ROW_3          4        0        0       11       10
+       SELECT          1        0        0        0        1
+  User_10: accuracy 0.752  macro-F1 0.646  (rows: 258)
+  User_10
+                 NEUTRAL    ROW_1    ROW_2    ROW_3   SELECT
+      NEUTRAL        158        0        0       56        8
+        ROW_1          0       13        0        0        0
+        ROW_2          0        0       19        0        0
+        ROW_3          0        0        0        2        0
+       SELECT          0        0        0        0        2
+
+======================================================================
+SUMMARY TABLE
+======================================================================
+  ABS      acc 0.882  macroF1 0.762  SELECT F1 0.092  ROW_3 F1 0.806  N->ROW_3 44  N->SELECT 444
+  RATIO    acc 0.957  macroF1 0.887  SELECT F1 0.916  ROW_3 F1 0.557  N->ROW_3 203  N->SELECT 22
+  GEOM     acc 0.909  macroF1 0.697  SELECT F1 0.009  ROW_3 F1 0.544  N->ROW_3 220  N->SELECT 4
+  START10  acc 0.953  macroF1 0.891  SELECT F1 0.820  ROW_3 F1 0.676  N->ROW_3 108  N->SELECT 61
+  START30  acc 0.952  macroF1 0.871  SELECT F1 0.728  ROW_3 F1 0.669  N->ROW_3 56  N->SELECT 53
