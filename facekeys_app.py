@@ -41,8 +41,10 @@ Run from the FaceKeys folder (expects models/face_landmarker.task,
 build_upna_features.py, live_predictor.py alongside):
     pip install pynput
     python facekeys_app.py [--model facekeys_rf_startup3.joblib] [--camera 0]
-                           [--calib-seconds 3] [--scan-ms 1500] [--preview]
-                           [--first-ms 3000]
+                           [--calib-seconds 3] [--scan-ms 1500] [--first-ms 3000]
+                           [--no-preview]
+The diagnostic preview window (camera feed, probabilities, stream
+state) opens by default; --no-preview hides it for discreet use.
 
 Known OS limit (true for every virtual keyboard): a non-elevated
 process cannot inject keystrokes into an elevated (admin) window,
@@ -128,6 +130,7 @@ class GestureWorker(threading.Thread):
         self.calib_seconds = calib_seconds
         self.event_queue = event_queue
         self.preview = preview
+        self._preview_broken = False
         self.status = "Starting camera…"
         self.probs = {}
         self.face_seen = False
@@ -202,8 +205,18 @@ class GestureWorker(threading.Thread):
                 cv2.putText(frame, ln, (10, y), cv2.FONT_HERSHEY_SIMPLEX,
                             0.6, (0, 255, 255), 2)
                 y += 26
-            cv2.imshow("FaceKeys preview", cv2.resize(frame, (640, 360)))
-            cv2.waitKey(1)
+            if self._preview_broken:
+                return
+            try:
+                cv2.imshow("FaceKeys preview", cv2.resize(frame, (640, 360)))
+                cv2.waitKey(1)
+            except Exception as exc:
+                # A headless OpenCV build (opencv-python-headless) has
+                # no imshow. The preview is a diagnostic: it must degrade
+                # to a printed note, never kill the camera loop (Nov 30:
+                # on a teammate's laptop the preview never appeared).
+                self._preview_broken = True
+                print(f"--preview unavailable on this machine: {exc}")
 
         try:
             while not self.stop_requested:
@@ -431,9 +444,13 @@ def main() -> None:
     ap.add_argument("--calib-seconds", type=float, default=3.0)
     ap.add_argument("--scan-ms", type=int, default=1500,
                     help="Letter scan interval inside a row (ms).")
-    ap.add_argument("--preview", action="store_true",
-                    help="Show a diagnostic camera window: face box, "
-                         "smoothed probabilities, recovery state.")
+    ap.add_argument("--preview", dest="preview", action="store_true",
+                    default=True,
+                    help="Show the diagnostic camera window: face box, "
+                         "smoothed probabilities, stream state (default).")
+    ap.add_argument("--no-preview", dest="preview", action="store_false",
+                    help="Hide the diagnostic camera window — keyboard "
+                         "only, for discreet use.")
     ap.add_argument("--first-ms", type=int, default=3000,
                     help="Dwell on a row's first item after a row jump "
                          "or a pick (ms) — covers the row-gesture + "
