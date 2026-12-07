@@ -97,10 +97,22 @@ while True:
             if adjusted_angle > -10:
                 gesture = "NEUTRAL"
 
-    # Write the tilt angle on the frame.
+        # Draw a dot for every facial landmark (only when a face was
+        # found — otherwise `landmarks` would be missing or stale).
+        for landmark in landmarks:
+            x = int(landmark.x * width)
+            y = int(landmark.y * height)
+
+            cv2.circle(frame, (x, y), 1, (0, 255, 0), -1)
+
+    # Write the tilt angle on the frame, or say no face is visible.
+    # (Before this fix, a first frame with no face crashed here with a
+    # NameError, because angle_degrees was never set.)
+    tilt_text = (f"Head Tilt: {angle_degrees:.1f} degrees"
+                 if result.face_landmarks else "No face detected")
     cv2.putText(
         frame,
-        f"Head Tilt: {angle_degrees:.1f} degrees",
+        tilt_text,
         (30, 50),
         cv2.FONT_HERSHEY_SIMPLEX,
         1,
@@ -118,13 +130,6 @@ while True:
         (0, 255, 0),
         2
     )
-
-    # Draw a dot for every facial landmark
-    for landmark in landmarks:
-        x = int(landmark.x * width)
-        y = int(landmark.y * height)
-
-        cv2.circle(frame, (x, y), 1, (0, 255, 0), -1)
 
     # Show the frame in a window.
     cv2.imshow("FaceKeys - Facial Landmarks", frame)
