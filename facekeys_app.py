@@ -42,9 +42,13 @@ build_upna_features.py, live_predictor.py alongside):
     pip install pynput
     python facekeys_app.py [--model facekeys_rf_startup3.joblib] [--camera 0]
                            [--calib-seconds 3] [--scan-ms 1500] [--first-ms 3000]
-                           [--no-preview]
+                           [--no-preview] [--alpha 0.75]
+                           [--select lean|mouth|both]
 The diagnostic preview window (camera feed, probabilities, stream
-state) opens by default; --no-preview hides it for discreet use.
+state) opens by default; --no-preview hides it for discreet use. It is
+drawn by Tk on the main thread (works on macOS and with headless
+OpenCV builds). --alpha sets keyboard opacity; --select picks how the
+highlighted key is typed: lean in, open your mouth, or either.
 
 Known OS limit (true for every virtual keyboard): a non-elevated
 process cannot inject keystrokes into an elevated (admin) window,
@@ -68,6 +72,7 @@ except ImportError:
 
 from build_upna_features import compute_features
 from live_predictor import GestureStream
+from mouth_select import MouthOpenDetector, jaw_open_score
 
 MODEL_PATH = "models/face_landmarker.task"
 ROWS = [
@@ -123,14 +128,17 @@ class GestureWorker(threading.Thread):
     the UI only through the event queue and plain attributes."""
 
     def __init__(self, model_path, camera, calib_seconds,
-                 event_queue: "queue.Queue[str]", preview=False):
+                 event_queue: "queue.Queue[str]", preview=False,
+                 select_mode="both"):
         super().__init__(daemon=True)
         self.model_path = model_path
         self.camera = camera
         self.calib_seconds = calib_seconds
         self.event_queue = event_queue
         self.preview = preview
-        self._preview_broken = False
+        # How SELECT can be triggered: "lean", "mouth", or "both".
+        self.select_mode = select_mode
+        self.preview_frame = None   # latest annotated BGR frame (--preview)
         self.status = "Starting camera…"
         self.probs = {}
         self.face_seen = False
@@ -144,6 +152,9 @@ class GestureWorker(threading.Thread):
         from mediapipe.tasks.python import vision
 
         stream = GestureStream(self.model_path)
+        use_lean = self.select_mode in ("lean", "both")
+        use_mouth = self.select_mode in ("mouth", "both")
+        mouth = MouthOpenDetector()
         options = vision.FaceLandmarkerOptions(
             base_options=python.BaseOptions(model_asset_path=MODEL_PATH),
             running_mode=vision.RunningMode.VIDEO,
@@ -154,6 +165,8 @@ class GestureWorker(threading.Thread):
             min_face_detection_confidence=0.3,
             min_face_presence_confidence=0.3,
             min_tracking_confidence=0.3,
+            # Needed for the jawOpen score (mouth-open SELECT).
+            output_face_blendshapes=use_mouth,
         )
         detector = vision.FaceLandmarker.create_from_options(options)
         cap = cv2.VideoCapture(self.camera)
@@ -161,7 +174,7 @@ class GestureWorker(threading.Thread):
             self.status = f"Could not open camera {self.camera}"
             return
 
-        calib_feats, calib_start = [], None
+        calib_feats, calib_jaw, calib_start = [], [], None
         calibrated = False
         last_ts_ms = 0
 
@@ -190,6 +203,10 @@ class GestureWorker(threading.Thread):
                             stream.class_thresholds.get("ROW_3", 0.70),
                             probs.get("SELECT", 0.0),
                             stream.class_thresholds.get("SELECT", 0.70)))
+            if use_mouth:
+                lines.append("MOUTH %+.2f above rest (fires at +%.2f held %.1f s)"
+                             % (mouth.level, mouth.open_delta,
+                                mouth.hold_seconds))
             if not calibrated:
                 lines.append("CALIBRATING / WAITING FOR FACE")
             elif stream.state == "ARMED":
@@ -205,18 +222,11 @@ class GestureWorker(threading.Thread):
                 cv2.putText(frame, ln, (10, y), cv2.FONT_HERSHEY_SIMPLEX,
                             0.6, (0, 255, 255), 2)
                 y += 26
-            if self._preview_broken:
-                return
-            try:
-                cv2.imshow("FaceKeys preview", cv2.resize(frame, (640, 360)))
-                cv2.waitKey(1)
-            except Exception as exc:
-                # A headless OpenCV build (opencv-python-headless) has
-                # no imshow. The preview is a diagnostic: it must degrade
-                # to a printed note, never kill the camera loop (Nov 30:
-                # on a teammate's laptop the preview never appeared).
-                self._preview_broken = True
-                print(f"--preview unavailable on this machine: {exc}")
+            # No cv2.imshow here: on macOS, GUI windows may only be
+            # created on the main thread (imshow from this worker raises
+            # "Unknown C++ exception"). Hand the frame to the Tk side,
+            # which displays it from its main-thread poll loop.
+            self.preview_frame = cv2.resize(frame, (640, 360))
 
         try:
             while not self.stop_requested:
@@ -237,8 +247,10 @@ class GestureWorker(threading.Thread):
                 if self.recalibrate_requested:
                     self.recalibrate_requested = False
                     calibrated, calib_feats, calib_start = False, [], None
+                    calib_jaw = []
                 if not result.face_landmarks:
                     self.face_seen = False
+                    mouth.reset()   # a returning face must close first
                     self.status = ("Calibrated — no face seen"
                                    if calibrated else "Waiting for your face…")
                     if self.preview:
@@ -247,21 +259,38 @@ class GestureWorker(threading.Thread):
                 self.face_seen = True
                 feats = compute_features(result.face_landmarks[0], w, h)
                 now = time.monotonic()
+                jaw = jaw_open_score(result) if use_mouth else None
 
                 if not calibrated:
                     if calib_start is None:
                         calib_start = now
                     calib_feats.append(feats)
+                    if jaw is not None:
+                        calib_jaw.append(jaw)
                     left = max(0.0, self.calib_seconds - (now - calib_start))
                     self.status = (f"CALIBRATING — sit neutral, look at the "
                                    f"screen… {left:.1f} s")
                     if left <= 0 and len(calib_feats) >= 30:
                         stream.calibrate(calib_feats)
+                        if use_mouth:
+                            mouth.calibrate(calib_jaw)
                         calibrated = True
                         self.status = "Calibrated — gestures are live"
                 else:
                     event = stream.update(feats, timestamp=now)
                     self.probs = stream.last_smoothed or {}
+                    if event == "SELECT" and not use_lean:
+                        # Mouth-only mode: a lean does not type. (The
+                        # stream still took its 1 s lockout, which is
+                        # harmless.)
+                        event = None
+                    mouth_ready = use_mouth and mouth.update(jaw, now)
+                    if (event is None and mouth_ready
+                            and stream.state == "ARMED"):
+                        # Same lockout/re-arm as every other gesture.
+                        mouth.consume()
+                        stream.register_external_event(now)
+                        event = "SELECT"
                     if event:
                         self.event_queue.put(event)
                     # Keep the status honest every frame: the no-face
@@ -284,17 +313,17 @@ class GestureWorker(threading.Thread):
         finally:
             cap.release()
             detector.close()
-            if self.preview:
-                try:
-                    cv2.destroyWindow("FaceKeys preview")
-                except Exception:
-                    pass
 
 
 # ------------------------------------------------------------ the app
+KEY_BG = "#e8e8e8"        # idle key
+HIGHLIGHT_BG = "#ffd54f"  # key under the scan highlight
+
+
 class FaceKeysApp:
     def __init__(self, root: tk.Tk, worker: GestureWorker,
-                 scan_ms: int = 1500, first_ms: int = 3000):
+                 scan_ms: int = 1500, first_ms: int = 3000,
+                 alpha: float = 0.75):
         self.root = root
         self.worker = worker
         self.scan_ms = scan_ms
@@ -307,7 +336,7 @@ class FaceKeysApp:
 
         root.title("FaceKeys")
         root.attributes("-topmost", True)
-        root.attributes("-alpha", 0.88)   # translucent: see the doc behind
+        root.attributes("-alpha", alpha)  # translucent: see the doc behind
         root.resizable(False, False)
         root.after(100, lambda: make_no_activate(root))
 
@@ -329,10 +358,16 @@ class FaceKeysApp:
             row_frame.pack(pady=2)
             row_btns = []
             for item in row:
-                b = tk.Button(row_frame, text=item,
-                              width=5 if len(item) == 1 else 11,
-                              font=("Segoe UI", 12, "bold"),
-                              command=lambda it=item: self._mouse_pick(it))
+                # Clickable Labels, not tk.Button: macOS's native (aqua)
+                # buttons ignore `bg`, so the scan highlight was invisible
+                # there. Labels honour bg on every platform.
+                b = tk.Label(row_frame, text=item,
+                             width=5 if len(item) == 1 else 11,
+                             font=("Segoe UI", 12, "bold"),
+                             relief="raised", bd=2, padx=2, pady=4,
+                             bg=KEY_BG, fg="black")
+                b.bind("<Button-1>",
+                       lambda _e, it=item: self._mouse_pick(it))
                 b.pack(side="left", padx=2)
                 row_btns.append(b)
             self.buttons.append(row_btns)
@@ -350,6 +385,16 @@ class FaceKeysApp:
         tk.Label(controls, textvariable=self.last_var,
                  font=("Segoe UI", 10)).pack(side="right", padx=8)
 
+        # --preview window, drawn by Tk on the main thread (see
+        # GestureWorker.draw_preview for why the worker can't do it).
+        self._preview_label = None
+        self._preview_shown = None
+        if worker.preview:
+            win = tk.Toplevel(root)
+            win.title("FaceKeys preview")
+            self._preview_label = tk.Label(win)
+            self._preview_label.pack()
+
         self._poll()
 
     # ---------------------------------------------------------- events
@@ -360,7 +405,27 @@ class FaceKeysApp:
         except queue.Empty:
             pass
         self.status_var.set(self.worker.status)
+        self._show_preview()
         self.root.after(50, self._poll)
+
+    def _show_preview(self) -> None:
+        frame = self.worker.preview_frame
+        if (self._preview_label is None or frame is None
+                or frame is self._preview_shown):
+            return
+        import base64
+        import cv2
+        ok, png = cv2.imencode(".png", frame)
+        if not ok:
+            return
+        img = tk.PhotoImage(data=base64.b64encode(png.tobytes()))
+        try:
+            self._preview_label.configure(image=img)
+        except tk.TclError:          # preview window was closed
+            self._preview_label = None
+            return
+        self._preview_label.image = img   # keep a reference alive
+        self._preview_shown = frame
 
     def _handle_event(self, label: str) -> None:
         if label in ROW_OF_GESTURE:
@@ -398,7 +463,8 @@ class FaceKeysApp:
             for c, b in enumerate(row_btns):
                 active = (self.in_row and r == self.current_row
                           and c == self.scan_index)
-                b.configure(bg="#ffd54f" if active else "SystemButtonFace")
+                b.configure(bg=HIGHLIGHT_BG if active else KEY_BG,
+                            relief="sunken" if active else "raised")
 
     def _restart_scan(self, first: bool = False) -> None:
         # `first` gives the row's first item a longer dwell: reaching it
@@ -455,15 +521,25 @@ def main() -> None:
                     help="Dwell on a row's first item after a row jump "
                          "or a pick (ms) — covers the row-gesture + "
                          "lockout + lean transition.")
+    ap.add_argument("--select", choices=["lean", "mouth", "both"],
+                    default="both",
+                    help="How to type the highlighted key: lean in, "
+                         "open your mouth (held ~0.4 s), or either.")
+    ap.add_argument("--alpha", type=float, default=0.75,
+                    help="Keyboard window opacity, 0.2 (very see-through) "
+                         "to 1.0 (solid).")
     args = ap.parse_args()
+    args.alpha = min(1.0, max(0.2, args.alpha))
 
     events: "queue.Queue[str]" = queue.Queue()
     worker = GestureWorker(str(args.model), args.camera,
-                           args.calib_seconds, events, preview=args.preview)
+                           args.calib_seconds, events, preview=args.preview,
+                           select_mode=args.select)
     worker.start()
 
     root = tk.Tk()
-    FaceKeysApp(root, worker, scan_ms=args.scan_ms, first_ms=args.first_ms)
+    FaceKeysApp(root, worker, scan_ms=args.scan_ms, first_ms=args.first_ms,
+                alpha=args.alpha)
     root.mainloop()
 
 

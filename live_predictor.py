@@ -184,6 +184,14 @@ class GestureStream:
         self._recovery_neutral_since = None
         self.state = "RECOVERING"
 
+    def register_external_event(self, timestamp):
+        """An event fired from outside the model (e.g. mouth-open SELECT,
+        see mouth_select.py): enter the same post-fire lockout and
+        re-arm cycle, so the two select paths share one lockout and a
+        lean right after a mouth-open cannot type a second letter."""
+        self._locked_since = timestamp
+        self.state = "LOCKOUT"
+
     @property
     def recovering(self):
         """True while the post-loss recovery gate is closed — no events
