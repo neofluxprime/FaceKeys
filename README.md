@@ -9,7 +9,7 @@ The goal is to recognize gestures such as head tilts, a small nod down, and lean
 
 **Current stage:** A trained gesture-recognition model (Random Forest) running live from a webcam. Virtual keyboard integration is the next step. Moreover, users also have an option to adjust the transparency of the keyboard with the command: 
 .venv/bin/python facekeys_app.py --preview --alpha 0.6 
-# Values are kept between 0.2 and 1.0, with 0.9 being more solid than 0.6. 
+Values are kept between 0.2 and 1.0, with 0.9 being more solid than 0.6. 
 
 ## Technologies
 
