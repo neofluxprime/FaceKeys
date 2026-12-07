@@ -3,11 +3,13 @@ A hands-free virtual keyboard controlled by facial gestures using computer visio
 
 ## About the Project
 
-FaceKeys is an accessibility-inspired computer vision project that explores how facial gestures can be used to interact with a virtual keyboard without using physical hands. It is an undergraduate proof-of-concept, not a clinically validated assistive technology.
+FaceKeys is an accessibility-inspired computer vision project that explores how facial gestures can be used to interact with a virtual keyboard without using physical hands. It is an undergraduate proof of concept, not a clinically validated assistive technology.
 
-The goal is to recognize gestures such as head tilts, a small nod down, and leaning in toward the camera to navigate and select characters. The gestures were chosen to be subtle, comfortable to repeat many times, and discreet enough for public use — no sustained eye closure and no exaggerated mouth movements.
+The goal is to recognize gestures such as head tilts, a small nod down, and leaning in toward the camera to navigate and select characters. The gestures were chosen to be subtle, comfortable to repeat many times, and discreet enough for public use with no sustained eye closure. 
 
-**Current stage:** A trained gesture-recognition model (Random Forest) running live from a webcam. Virtual keyboard integration is the next step.
+**Current stage:** A trained gesture-recognition model (Random Forest) running live from a webcam. Virtual keyboard integration is the next step. Moreover, users also have an option to adjust the transparency of the keyboard with the command: 
+.venv/bin/python facekeys_app.py --preview --alpha 0.6 
+# Values are kept between 0.2 and 1.0, with 0.9 being more solid than 0.6. 
 
 ## Technologies
 
@@ -88,7 +90,7 @@ Sit still and face the camera for the 3-second calibration — the system measur
 * **Tilt head left** — Row 1
 * **Tilt head right** — Row 2
 * **Nod down** — Row 3
-* **Lean in** — Select
+* **Lean in or Mouth Open** — Select
 
 Press **Q** to quit, **C** to recalibrate. Tip: calibrate at your natural sitting distance — if you sit closer than your calibration posture, the lean-in gesture has less room to register.
 
