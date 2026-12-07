@@ -58,30 +58,38 @@ Usage:  python diagnose_row3_calibration.py [--features-dir .]
 Runtime: 5 LOSO configurations x 10 folds — a few minutes.
 """
 
+# Standard library: command-line flags, file globbing, paths.
 import argparse
 import glob
 from pathlib import Path
 
+# Numerics, tables, the classifier and scoring metrics.
 import numpy as np
 import pandas as pd
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.metrics import accuracy_score, confusion_matrix, f1_score
 
+# The five gesture classes.
 CLASSES = ["NEUTRAL", "ROW_1", "ROW_2", "ROW_3", "SELECT"]
+# Identifier / ground-truth columns that are never model features.
 META_COLS = ["user", "video", "frame", "Tx", "Ty", "Tz", "dTz",
              "Roll", "Yaw", "Pitch", "label"]
+# Absolute face-size columns and the names of their ratio versions.
 SCALE_COLS = ["inter_eye_px", "face_width_px", "face_height_px"]
 RATIO_OF = {"inter_eye_px": "inter_eye_ratio",
             "face_width_px": "face_width_ratio",
             "face_height_px": "face_height_ratio"}
+# All ratio columns, including the face-area ratio.
 RATIO_COLS = list(RATIO_OF.values()) + ["face_area_ratio"]
 
+# Report lines; out() prints a line and saves it for the report file.
 LINES = []
 def out(s=""):
     print(s)
     LINES.append(s)
 
 
+# Same Random Forest settings as train_facekeys.py, so results are comparable.
 def make_model():
     return RandomForestClassifier(n_estimators=300,
                                   class_weight="balanced_subsample",
@@ -93,19 +101,24 @@ def compute_ratios(df, method, k=30):
     label-free startup window. For method="startup", k is a FRAME-INDEX
     threshold: baseline rows are the video's rows with frame <= k
     (k=30 ~ first 1 s, k=90 ~ first 3 s at 30 fps)."""
+    # Work on a copy and start with empty ratio columns.
     df = df.copy()
     for c in RATIO_COLS:
         df[c] = np.nan
+    # Each (user, video) gets its own baseline.
     for _, idx in df.groupby(["user", "video"]).groups.items():
         grp = df.loc[idx].sort_values("frame")
+        # Oracle: baseline from NEUTRAL-labelled rows (uses labels; an upper bound).
         if method == "oracle":
             base_rows = grp[grp["label"] == "NEUTRAL"]
             if len(base_rows) < 5:
                 base_rows = grp
         else:  # startup — by time, not by labelled-row rank
+            # Startup: baseline from the video's first k frames (no labels needed).
             base_rows = grp[grp["frame"] <= k]
             if len(base_rows) < 5:
                 base_rows = grp.head(5)
+        # Divide each size column by its baseline median.
         base = {c: float(base_rows[c].median()) for c in SCALE_COLS}
         for c in SCALE_COLS:
             df.loc[idx, RATIO_OF[c]] = grp[c] / base[c]
@@ -119,22 +132,29 @@ def loso(df, feature_cols, exclude_frame_le=None):
     """Returns (aggregate_cm, per_user_cms, predictions_df). When
     exclude_frame_le is set (startup configs), the held-out user's
     in-window rows (frame <= threshold) are calibration, not test."""
+    # Pull out features, labels, user ids and frame numbers as arrays.
     X = df[feature_cols].to_numpy()
     y = df["label"].to_numpy()
     users = df["user"].to_numpy()
     frames = df["frame"].to_numpy()
+    # Running total confusion matrix, per-user matrices, and all predictions.
     agg = np.zeros((5, 5), dtype=int)
     per_user = {}
     preds = []
+    # Leave-one-subject-out: hold each user out in turn.
     for u in sorted(df["user"].unique()):
         test = users == u
+        # Skip the held-out user's calibration-window rows when asked.
         if exclude_frame_le is not None:
             test = test & (frames > exclude_frame_le)
+        # Train on everyone except the held-out user, then predict their rows.
         model = make_model().fit(X[users != u], y[users != u])
         p = model.predict(X[test])
+        # Record this user's confusion matrix and add it to the total.
         cm = confusion_matrix(y[test], p, labels=CLASSES)
         per_user[u] = cm
         agg += cm
+        # Keep the predictions with context columns for the error analysis below.
         sub = df.loc[test, ["user", "video", "frame", "label", "Pitch"]].copy()
         sub["pred"] = p
         for c in RATIO_COLS:
@@ -144,6 +164,7 @@ def loso(df, feature_cols, exclude_frame_le=None):
     return agg, per_user, pd.concat(preds, ignore_index=True)
 
 
+# Print a confusion matrix with a title.
 def cm_block(cm, title):
     out(f"  {title}")
     out("               " + "".join(f"{c:>9}" for c in CLASSES))
@@ -151,6 +172,7 @@ def cm_block(cm, title):
         out(f"    {c:>9}  " + "".join(f"{cm[i, j]:>9}" for j in range(5)))
 
 
+# F1 score for one class, computed from a confusion matrix.
 def class_f1(cm, cls):
     i = CLASSES.index(cls)
     tp = cm[i, i]
@@ -159,6 +181,7 @@ def class_f1(cm, cls):
     return 2 * prec * rec / (prec + rec) if (prec + rec) else 0.0
 
 
+# Print and return headline scores for one configuration.
 def summarise(name, agg):
     acc = np.trace(agg) / agg.sum()
     mf1 = np.mean([class_f1(agg, c) for c in CLASSES])
@@ -174,17 +197,20 @@ def summarise(name, agg):
 
 
 def main():
+    # Parse command-line options.
     ap = argparse.ArgumentParser()
     ap.add_argument("--features-dir", type=Path, default=Path("."))
     ap.add_argument("--report-out", type=Path, default=Path("diagnosis_report_v2.txt"))
     args = ap.parse_args()
 
+    # Load all per-user feature files (the original absolute-pixel versions).
     files = sorted(glob.glob(str(args.features_dir / "features_user*.csv")))
     if not files:
         raise SystemExit(f"No features_user*.csv in {args.features_dir} "
                          "(point at the ORIGINAL absolute-feature CSVs, "
                          "not features_ratio/)")
     df = pd.concat((pd.read_csv(f) for f in files), ignore_index=True)
+    # Three feature sets: absolute sizes, geometry only, and geometry + ratios.
     abs_cols = [c for c in df.columns if c not in META_COLS]
     geom_cols = [c for c in abs_cols if c not in SCALE_COLS]
     ratio_cols = geom_cols + RATIO_COLS
@@ -192,9 +218,11 @@ def main():
         f"ABS {len(abs_cols)} feats, RATIO {len(ratio_cols)}, GEOMETRY {len(geom_cols)}")
     out("")
 
+    # Headline scores for each configuration, for the summary table.
     results = {}
 
     # ------------------------------------------------ Q1: feature-set ablation
+    # Q1: same evaluation, three different feature sets.
     out("=" * 70)
     out("Q1 — WHICH FEATURES COST ROW_3? (identical LOSO harness)")
     out("=" * 70)
@@ -213,11 +241,13 @@ def main():
     out("-" * 70)
     out("Q1b — ANATOMY OF THE RATIO MODEL'S NEUTRAL -> ROW_3 ERRORS")
     out("-" * 70)
+    # Q1b: compare correct NEUTRAL, wrongly-ROW_3 NEUTRAL, and real ROW_3 frames.
     groups = {
         "NEUTRAL correctly called NEUTRAL": preds[(preds.label == "NEUTRAL") & (preds.pred == "NEUTRAL")],
         "NEUTRAL wrongly called ROW_3":     preds[(preds.label == "NEUTRAL") & (preds.pred == "ROW_3")],
         "ROW_3 correctly called ROW_3":     preds[(preds.label == "ROW_3") & (preds.pred == "ROW_3")],
     }
+    # For each group, show the head pitch and the size ratios.
     for name, g in groups.items():
         if len(g) == 0:
             out(f"  {name}: none")
@@ -228,6 +258,7 @@ def main():
         for c in ["face_height_ratio", "inter_eye_ratio", "face_area_ratio"]:
             if c in g.columns:
                 out(f"      {c:<18} median {g[c].median():.3f}")
+    # Show which users and videos produce most of the false ROW_3s.
     bad = groups["NEUTRAL wrongly called ROW_3"]
     if len(bad):
         by_user = bad.groupby("user").size().sort_values(ascending=False)
@@ -239,12 +270,14 @@ def main():
         out("      Worst (user, video) sources of these errors:")
         for (u, v), n in top_videos.items():
             out(f"        User_{u:02d} video_{v:02d}: {n}")
+    # How to interpret the numbers above.
     out("  Read: GT Pitch medians near +7 for the errors = boundary frames")
     out("  (labels end at 7 deg, ROW_3 begins at 12). Pitch near 0 with")
     out("  nod-like height ratios = a feature artefact. Different fixes.")
     out("")
 
     # ------------------------------------------------ Q2: startup calibration
+    # Q2: does a label-free startup baseline (first 1 s or 3 s) work as well as the oracle?
     out("=" * 70)
     out("Q2 — LABEL-FREE STARTUP CALIBRATION (baseline = each video's")
     out("     first ~1 s / ~3 s BY FRAME INDEX; in-window rows excluded")
@@ -265,12 +298,14 @@ def main():
     out("")
 
     # ------------------------------------------------ per-user matrices
+    # Per-user confusion matrices for the oracle and 3-second startup setups.
     out("=" * 70)
     out("PER-PARTICIPANT CONFUSION MATRICES")
     out("=" * 70)
     for label, per_user in [("RATIO / oracle baseline", per_user_ratio),
                             ("RATIO / startup baseline, first ~3 s", startup[90][1])]:
         out(f"-- {label} --")
+        # For each user: accuracy, macro-F1, and their confusion matrix.
         for u in sorted(per_user):
             cm = per_user[u]
             acc = np.trace(cm) / cm.sum() if cm.sum() else 0.0
@@ -284,6 +319,7 @@ def main():
             cm_block(cm, f"User_{u:02d}")
         out("")
 
+    # One-line summary per configuration.
     out("=" * 70)
     out("SUMMARY TABLE")
     out("=" * 70)
@@ -291,10 +327,12 @@ def main():
         out(f"  {name:<8} acc {r['acc']:.3f}  macroF1 {r['mf1']:.3f}  "
             f"SELECT F1 {r['sel']:.3f}  ROW_3 F1 {r['r3']:.3f}  "
             f"N->ROW_3 {r['n_r3']}  N->SELECT {r['n_sel']}")
+    # Save the report.
     args.report_out.write_text("\n".join(LINES) + "\n")
     print(f"\nReport saved -> {args.report_out} "
           "(no models, CSVs, or earlier reports were modified)")
 
 
+# Run main() only when this file is executed directly.
 if __name__ == "__main__":
     main()

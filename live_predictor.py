@@ -72,32 +72,40 @@ garbage — retrain with --features-dir features_startup3 if you see
 that.
 """
 
+# Fixed-length history of recent predictions.
 from collections import deque
 
+# Loading the saved model, and numerics.
 import joblib
 import numpy as np
 
+# Absolute face-size features and the names of their ratio versions.
 SCALE_COLS = ["inter_eye_px", "face_width_px", "face_height_px"]
 RATIO_OF = {"inter_eye_px": "inter_eye_ratio",
             "face_width_px": "face_width_ratio",
             "face_height_px": "face_height_ratio"}
+# The five gesture classes.
 CLASSES = ["NEUTRAL", "ROW_1", "ROW_2", "ROW_3", "SELECT"]
 
 
+# Turns per-frame model predictions into one event per intentional gesture.
 class GestureStream:
     def __init__(self, model_path, hold_seconds=0.45, prob_threshold=0.70,
                  lockout_seconds=1.0, class_thresholds=None,
                  loss_gap_seconds=0.5, recovery_neutral_seconds=0.3,
                  select_neutral_margin=0.15):
+        # Load the saved model bundle: the forest and its feature column order.
         bundle = joblib.load(model_path)
         self.model = bundle["model"]
         self.feature_cols = list(bundle["feature_cols"])
         self.classes = list(self.model.classes_)
+        # Refuse an old model that was trained on absolute pixel sizes.
         if "inter_eye_ratio" not in self.feature_cols:
             raise ValueError(
                 "This model was not trained on ratio features "
                 f"({len(self.feature_cols)} features). Retrain with: "
                 "python train_facekeys.py --features-dir features_startup3")
+        # How long a gesture must be held (s) and the default confidence needed to fire.
         self.hold_seconds = hold_seconds
         self.prob_threshold = prob_threshold
         # Per-class fire thresholds (Nov 16 live test): ROW_3 and SELECT
@@ -199,6 +207,7 @@ class GestureStream:
         return self._recovering
 
     # ---------------------------------------------------------- per frame
+    # Build the model's input row: raw features plus ratios to the calibration baseline.
     def _model_row(self, feats):
         row = dict(feats)
         for c in SCALE_COLS:
@@ -206,6 +215,7 @@ class GestureStream:
         row["face_area_ratio"] = (
             (feats["face_width_px"] * feats["face_height_px"])
             / (self.baseline["face_width_px"] * self.baseline["face_height_px"]))
+        # Fail clearly if any feature the model needs is missing.
         missing = [c for c in self.feature_cols if c not in row]
         if missing:
             raise KeyError(f"Feature dict is missing model features: {missing}")
@@ -215,8 +225,10 @@ class GestureStream:
         """Feed one frame's compute_features() dict. Returns an event
         label ('ROW_1'...'SELECT') at the moment a gesture fires, else
         None."""
+        # calibrate() must run before any prediction.
         if self.baseline is None:
             raise RuntimeError("Call calibrate() with neutral frames first.")
+        # No timestamp given: advance an internal clock by one 30 fps frame.
         if timestamp is None:
             self._t += 1.0 / 30.0       # assume ~30 fps webcam
             timestamp = self._t
@@ -228,13 +240,17 @@ class GestureStream:
             # re-earn the right to fire through the recovery gate below.
             self.reset_prediction_state()
         self._last_update_ts = timestamp
+        # Class probabilities for this frame.
         probs = self.model.predict_proba(self._model_row(feats))[0]
+        # Keep only the last hold_seconds of predictions.
         self._buffer.append((timestamp, probs))
         while self._buffer and self._buffer[0][0] < timestamp - self.hold_seconds:
             self._buffer.popleft()
+        # Average them to smooth out single-frame noise.
         smoothed = np.mean([p for _, p in self._buffer], axis=0)
         self.last_smoothed = {c: float(smoothed[self.classes.index(c)])
                               for c in self.classes}
+        # Most likely class, its probability, and how much time the buffer covers.
         top = self.classes[int(np.argmax(smoothed))]
         top_p = float(np.max(smoothed))
         span = timestamp - self._buffer[0][0] if self._buffer else 0.0
@@ -255,6 +271,7 @@ class GestureStream:
             self.state = "RECOVERING" if self._recovering else "ARMED"
             return None
 
+        # After a fire: wait out the lockout, then wait for a return to neutral.
         if self._locked_since is not None:
             locked_long_enough = timestamp - self._locked_since >= self.lockout_seconds
             back_to_neutral = self.last_smoothed.get("NEUTRAL", 0.0) >= 0.5
@@ -268,6 +285,7 @@ class GestureStream:
                 self.state = "REARM"     # timer served; neutral is the gate
             return None
 
+        # Ready: fire if the top class is a gesture, confident enough, and held long enough.
         self.state = "ARMED"
         threshold = self.class_thresholds.get(top, self.prob_threshold)
         if (top != "NEUTRAL" and top_p >= threshold

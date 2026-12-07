@@ -1,3 +1,4 @@
+# Timing, angle maths, OpenCV and MediaPipe.
 import time
 import math
 import cv2
@@ -8,6 +9,7 @@ from mediapipe.tasks.python import vision
 # Load our pretrained face landmark model
 model_path = "models/face_landmarker.task"  # relative path
 
+# Detector settings: video stream mode, track one face.
 options = vision.FaceLandmarkerOptions(
     base_options=python.BaseOptions(model_asset_path=model_path),
     running_mode=vision.RunningMode.VIDEO,
@@ -26,10 +28,14 @@ if not cap.isOpened():
     raise SystemExit
 
 
+# Reference time for MediaPipe timestamps.
 start_time = time.monotonic()
 
+# Current gesture state; changes only when a threshold is crossed.
 gesture = "NEUTRAL"
+# Main loop: one iteration per webcam frame.
 while True:
+    # Grab a frame from the webcam.
     success, frame = cap.read()
 
     if not success:
@@ -51,24 +57,32 @@ while True:
     # Detect facial landmarks
     result = detector.detect_for_video(mp_image, timestamp_ms)
 
+    # If a face was found, measure the head tilt.
     if result.face_landmarks:
+        # Landmarks of the first (only) face.
         landmarks = result.face_landmarks[0]
 
+        # Frame size in pixels, to convert normalised coordinates.
         height, width = frame.shape[:2]
 
         left_eye = landmarks[33]  # left eye outer corner
         right_eye = landmarks[263]  # right eye outer corner
 
+        # Horizontal and vertical distance between the eye corners, in pixels.
         dx = (right_eye.x - left_eye.x) * width
         dy = (right_eye.y - left_eye.y) * height
 
+        # Angle of the eye line = head tilt (roll) in degrees.
         angle_radians = math.atan2(dy, dx)
         angle_degrees = math.degrees(angle_radians)
 
+        # Tilt angle measured with the head upright (hard-coded calibration).
         neutral_angle = -3.2
 
+        # Tilt relative to that upright position.
         adjusted_angle = angle_degrees - neutral_angle
 
+        # Enter a tilt above 15 degrees; leave it only below 10 (prevents flicker).
         if gesture == "NEUTRAL":
             if adjusted_angle > 15:
                 gesture = "LEFT TILT"
@@ -83,6 +97,7 @@ while True:
             if adjusted_angle > -10:
                 gesture = "NEUTRAL"
 
+    # Write the tilt angle on the frame.
     cv2.putText(
         frame,
         f"Head Tilt: {angle_degrees:.1f} degrees",
@@ -93,6 +108,7 @@ while True:
         2
     )
 
+    # Write the current gesture on the frame.
     cv2.putText(
         frame,
         f"Gesture: {gesture}",
@@ -110,11 +126,14 @@ while True:
 
         cv2.circle(frame, (x, y), 1, (0, 255, 0), -1)
 
+    # Show the frame in a window.
     cv2.imshow("FaceKeys - Facial Landmarks", frame)
 
+    # Press q to quit.
     if cv2.waitKey(1) & 0xFF == ord("q"):
         break
 
+# Release the webcam, detector and windows.
 cap.release()
 detector.close()
 cv2.destroyAllWindows()

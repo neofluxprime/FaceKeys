@@ -53,22 +53,27 @@ same relative path as demo_landmarks.py).
 Requires: opencv, mediapipe, numpy.
 """
 
+# Standard library: flags, CSV writing, maths, counting, paths.
 import argparse
 import csv
 import math
 from collections import Counter
 from pathlib import Path
 
+# OpenCV reads the videos; NumPy handles the numbers.
 import cv2
 import numpy as np
 
 # ------------------------------------------------------------------ config
 
+# Where the UPNA dataset is expected by default.
 DEFAULT_DATA_DIR = (
     Path.home() / "Downloads" / "CV Proj" / "Datasets" / "Head_Pose_Database_UPNA"
 )
+# MediaPipe face-landmark model file.
 MODEL_PATH = "models/face_landmarker.task"  # same relative path as demo_landmarks.py
 
+# Labelling thresholds (must match analyze_upna_labels.py):
 NEUTRAL_BAND = 7.0        # degrees
 ENTER_ANGLE = 15.0        # degrees, Roll command threshold
 PITCH_ENTER = 12.0        # degrees, Pitch (nod) threshold — FROZEN Nov 4, 2026:
@@ -82,6 +87,7 @@ NEUTRAL_TZ_DROP = -40.0   # mm, NEUTRAL tolerates at most this much lean
 BASELINE_FRAMES = 30      # first frames of each video define its Tz baseline
 
 # Landmark indices used for named features (MediaPipe Face Landmarker, 478 pts)
+# Named landmarks: index of each point in MediaPipe's 478-point face mesh.
 LM = {
     "eye_left_outer": 33,    # the same two landmarks demo_head_tilt.py uses
     "eye_right_outer": 263,
@@ -99,6 +105,7 @@ LM = {
 }
 
 # Extra points stored as nose-relative, inter-eye-normalised coordinates
+# Landmark indices whose coordinates become individual features.
 SUBSET = [33, 263, 133, 362, 1, 6, 10, 152, 61, 291, 234, 454, 13, 14, 70, 300]
 
 
@@ -106,27 +113,35 @@ SUBSET = [33, 263, 133, 362, 1, 6, 10, 152, 61, 291, 234, 454, 13, 14, 70, 300]
 
 def label_for_frame(roll: float, yaw: float, pitch: float, d_tz: float):
     """Return the FaceKeys class for one frame, or None to discard it."""
+    # Lean in: moved forward enough while staying mostly upright.
     if d_tz <= SELECT_TZ_DROP and abs(roll) <= SELECT_ROT_MAX and abs(pitch) <= SELECT_ROT_MAX:
         return "SELECT"
+    # Tilt left (positive roll): ROW_1.
     if roll >= ENTER_ANGLE and abs(pitch) <= CROSS_MAX and abs(yaw) <= CROSS_MAX:
         return "ROW_1"
+    # Tilt right (negative roll): ROW_2.
     if roll <= -ENTER_ANGLE and abs(pitch) <= CROSS_MAX and abs(yaw) <= CROSS_MAX:
         return "ROW_2"
+    # Nod down (positive pitch): ROW_3.
     if pitch >= PITCH_ENTER and abs(roll) <= CROSS_MAX and abs(yaw) <= CROSS_MAX:
         return "ROW_3"
+    # Still and upright: NEUTRAL.
     if abs(roll) < NEUTRAL_BAND and abs(pitch) < NEUTRAL_BAND and abs(yaw) < NEUTRAL_BAND \
             and d_tz > NEUTRAL_TZ_DROP:
         return "NEUTRAL"
+    # Anything else is ambiguous and gets discarded.
     return None
 
 
 # ------------------------------------------------------------------ features
 
+# One landmark as an (x, y, z) array in normalised image coordinates.
 def _pt(landmarks, idx):
     lm = landmarks[idx]
     return np.array([lm.x, lm.y, lm.z], dtype=float)
 
 
+# Straight-line distance between two landmarks (normalised coordinates).
 def _dist(landmarks, a, b):
     return float(np.linalg.norm(_pt(landmarks, a) - _pt(landmarks, b)))
 
@@ -139,18 +154,23 @@ def compute_features(landmarks, width: int, height: int) -> dict:
       * UN-normalised pixel scale features — lean-forward lives in these;
         if you normalise scale away, SELECT becomes unlearnable.
     """
+    # Helper: one landmark's position in pixels.
     px = lambda idx: np.array([landmarks[idx].x * width, landmarks[idx].y * height])
 
+    # Face size in pixels: eye distance, face width and face height (these grow when you lean in).
     eye_l, eye_r = px(LM["eye_left_outer"]), px(LM["eye_right_outer"])
     inter_eye_px = float(np.linalg.norm(eye_r - eye_l))
     face_w_px = float(np.linalg.norm(px(LM["face_right"]) - px(LM["face_left"])))
     face_h_px = float(np.linalg.norm(px(LM["chin"]) - px(LM["forehead"])))
+    # Angle of the line between the eyes: the head's tilt (roll).
     roll_eye_deg = math.degrees(math.atan2(eye_r[1] - eye_l[1], eye_r[0] - eye_l[0]))
 
+    # Nose, face centre, and eye distance, used to normalise the shape features.
     nose = _pt(landmarks, LM["nose_tip"])
     mid_face = (_pt(landmarks, LM["face_left"]) + _pt(landmarks, LM["face_right"])) / 2
     inter_eye_norm = _dist(landmarks, LM["eye_left_outer"], LM["eye_right_outer"]) or 1e-9
 
+    # Assemble the named features.
     feats = {
         # --- scale / lean features (keep un-normalised, in pixels) ---
         "inter_eye_px": inter_eye_px,
@@ -165,6 +185,7 @@ def compute_features(landmarks, width: int, height: int) -> dict:
         "face_aspect": face_w_px / (face_h_px or 1e-9),
     }
     # --- subset of landmarks, nose-relative and inter-eye normalised ---
+    # Add each subset landmark's position relative to the nose, scaled by eye distance.
     for idx in SUBSET:
         p = _pt(landmarks, idx)
         feats[f"lm{idx}_x"] = float((p[0] - nose[0]) / inter_eye_norm)
@@ -176,6 +197,7 @@ def compute_features(landmarks, width: int, height: int) -> dict:
 # ------------------------------------------------------------------ main
 
 def main() -> None:
+    # Parse command-line options.
     ap = argparse.ArgumentParser(description="Build a labelled feature CSV from UPNA.")
     ap.add_argument("--data-dir", type=Path, default=DEFAULT_DATA_DIR)
     ap.add_argument("--user", type=int, default=1)
@@ -186,6 +208,7 @@ def main() -> None:
                     help="Default: features_userXX.csv in the current folder")
     args = ap.parse_args()
 
+    # Locate this user's folder and choose the output file name.
     user_dir = args.data_dir / f"User_{args.user:02d}"
     if not user_dir.is_dir():
         raise SystemExit(f"User folder not found: {user_dir}")
@@ -196,6 +219,7 @@ def main() -> None:
     from mediapipe.tasks import python
     from mediapipe.tasks.python import vision
 
+    # Configure the face-landmark detector for video frames, one face.
     options = vision.FaceLandmarkerOptions(
         base_options=python.BaseOptions(model_asset_path=MODEL_PATH),
         running_mode=vision.RunningMode.VIDEO,
@@ -203,21 +227,26 @@ def main() -> None:
     )
     detector = vision.FaceLandmarker.create_from_options(options)
 
+    # Show which version of the labelling rules is running.
     print("Label rules: v4 FROZEN (Nov 4, 2026) — roll 15 deg, pitch 12 deg, "
           "SELECT 80 mm vs posture baseline")
+    # Output rows, per-class counts, and processing counters.
     rows = []
     class_counts = Counter()
     sampled = labelled = detected = discarded = 0
     timestamp_ms = 0  # VIDEO mode: must strictly increase, across all videos
 
+    # Process each of the user's 12 videos.
     for video_no in range(1, 13):
         stem = f"user_{args.user:02d}_video_{video_no:02d}"
         video_path = user_dir / f"{stem}.mp4"
         gt_path = user_dir / f"{stem}_groundtruth3D.txt"
         if not video_path.exists() or not gt_path.exists():
+            # Skip videos whose files are missing.
             print(f"  video {video_no:02d}: missing files, skipped")
             continue
 
+        # Load the per-frame head-pose ground truth.
         gt = np.loadtxt(gt_path)
         # Posture baseline: median Tz over the video's low-rotation frames
         # (the person's distance whenever they sit neutrally). Fallback:
@@ -228,18 +257,23 @@ def main() -> None:
         else:
             tz_baseline = float(np.median(gt[:BASELINE_FRAMES, 2]))
 
+        # Open the video and read its frame rate (assume 30 if unknown).
         cap = cv2.VideoCapture(str(video_path))
         fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
         frame_idx = 0
         v_sampled = v_labelled = v_detected = 0
+        # Read every frame; only every Nth one is processed.
         while True:
             ok, frame = cap.read()
             if not ok:
                 break
+            # Process sampled frames that have ground truth.
             if frame_idx % args.sample_every == 0 and frame_idx < gt.shape[0]:
                 v_sampled += 1
+                # Ground-truth pose for this frame, and its distance change from the baseline.
                 tx, ty, tz, roll, yaw, pitch = (float(v) for v in gt[frame_idx])
                 d_tz = tz - tz_baseline
+                # Decide this frame's label from the ground truth.
                 label = label_for_frame(roll, yaw, pitch, d_tz)
 
                 if label is None:
@@ -251,6 +285,7 @@ def main() -> None:
                     continue
                 v_labelled += 1
 
+                # Convert to RGB and wrap the frame for MediaPipe.
                 rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
                 mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
                 # Frame-based timestamp (demo_landmarks.py uses the wall clock
@@ -258,6 +293,7 @@ def main() -> None:
                 timestamp_ms += int(1000 / fps)
                 result = detector.detect_for_video(mp_image, timestamp_ms)
 
+                # Face found: compute features and save a row with labels and ground truth.
                 if result.face_landmarks:
                     v_detected += 1
                     h, w = frame.shape[:2]
@@ -273,22 +309,27 @@ def main() -> None:
                 # the summary's detection % is exactly this failure rate
             frame_idx += 1
         cap.release()
+        # Add this video's counters to the totals and print a summary line.
         sampled += v_sampled
         labelled += v_labelled
         detected += v_detected
         print(f"  video {video_no:02d}: sampled {v_sampled}, labelled {v_labelled}, "
               f"face found {v_detected}, Tz baseline {tz_baseline:.0f} mm")
 
+    # Release the face detector.
     detector.close()
 
+    # Stop if nothing was produced (usually a wrong path).
     if not rows:
         raise SystemExit("No labelled rows produced — check the data path and model path.")
 
+    # Write all rows to the CSV file.
     with out_path.open("w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
         writer.writeheader()
         writer.writerows(rows)
 
+    # Print per-class counts and processing statistics.
     print(f"\nWrote {len(rows)} rows -> {out_path}")
     print("Per-class counts:")
     for cls in ["NEUTRAL", "ROW_1", "ROW_2", "ROW_3", "SELECT"]:
@@ -302,5 +343,6 @@ def main() -> None:
           "a usable number of rows, and NEUTRAL will dominate.")
 
 
+# Run main() only when this file is executed directly.
 if __name__ == "__main__":
     main()
