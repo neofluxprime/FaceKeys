@@ -55,6 +55,7 @@ process cannot inject keystrokes into an elevated (admin) window,
 and nothing types on the secure desktop (UAC prompts, lock screen).
 """
 
+# Standard library: flags, Windows API access, queues, threads, timing, paths.
 import argparse
 import ctypes
 import queue
@@ -63,31 +64,39 @@ import threading
 import time
 from pathlib import Path
 
+# Tkinter draws the keyboard window.
 import tkinter as tk
 
+# pynput sends keystrokes to whichever app has focus.
 try:
     from pynput.keyboard import Controller, Key
 except ImportError:
     raise SystemExit("pynput is required for Option B:  pip install pynput")
 
+# FaceKeys modules: features, gesture predictor, mouth-open detector.
 from build_upna_features import compute_features
 from live_predictor import GestureStream
 from mouth_select import MouthOpenDetector, jaw_open_score
 
+# MediaPipe face-landmark model file.
 MODEL_PATH = "models/face_landmarker.task"
+# Keyboard layout: three rows of keys.
 ROWS = [
     list("ABCDEFGHIJ"),
     list("KLMNOPQRS"),
     ["SPACE", "BACKSPACE", "DONE"] + list("TUVWXYZ"),
 ]
+# Which keyboard row each row gesture jumps to.
 ROW_OF_GESTURE = {"ROW_1": 0, "ROW_2": 1, "ROW_3": 2}
 
 # ------------------------------------------------------------ keystrokes
+# Keystroke sender shared by the whole app.
 _keyboard = Controller()
 
 
 def send_item(item: str) -> None:
     """Send one confirmed keyboard item to the focused application."""
+    # Special keys are pressed and released explicitly.
     if item == "SPACE":
         _keyboard.press(Key.space)
         _keyboard.release(Key.space)
@@ -107,6 +116,7 @@ def make_no_activate(root: tk.Tk) -> None:
     and keep it out of the taskbar / Alt-Tab (tool-window style)."""
     if sys.platform != "win32":
         return
+    # Use the Windows API to change the window's extended style.
     try:
         user32 = ctypes.windll.user32
         hwnd = user32.GetParent(root.winfo_id()) or root.winfo_id()
@@ -145,12 +155,15 @@ class GestureWorker(threading.Thread):
         self.recalibrate_requested = False
         self.stop_requested = False
 
+    # Camera thread: read frames, detect the face, and turn gestures into events.
     def run(self) -> None:
+        # Heavy imports happen in this thread so the window appears quickly.
         import cv2
         import mediapipe as mp
         from mediapipe.tasks import python
         from mediapipe.tasks.python import vision
 
+        # Gesture predictor, which select methods are on, and the mouth detector.
         stream = GestureStream(self.model_path)
         use_lean = self.select_mode in ("lean", "both")
         use_mouth = self.select_mode in ("mouth", "both")
@@ -168,12 +181,14 @@ class GestureWorker(threading.Thread):
             # Needed for the jawOpen score (mouth-open SELECT).
             output_face_blendshapes=use_mouth,
         )
+        # Create the face detector and open the webcam.
         detector = vision.FaceLandmarker.create_from_options(options)
         cap = cv2.VideoCapture(self.camera)
         if not cap.isOpened():
             self.status = f"Could not open camera {self.camera}"
             return
 
+        # Calibration buffers and timing state.
         calib_feats, calib_jaw, calib_start = [], [], None
         calibrated = False
         last_ts_ms = 0
@@ -228,18 +243,23 @@ class GestureWorker(threading.Thread):
             # which displays it from its main-thread poll loop.
             self.preview_frame = cv2.resize(frame, (640, 360))
 
+        # Main loop: one iteration per webcam frame, until Quit.
         try:
             while not self.stop_requested:
+                # Grab a frame; stop if the camera stops delivering.
                 ok, frame = cap.read()
                 if not ok:
                     break
                 h, w = frame.shape[:2]
+                # MediaPipe expects RGB; OpenCV gives BGR.
                 rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
                 mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
+                # Timestamps must strictly increase in MediaPipe's VIDEO mode.
                 ts_ms = int(time.monotonic() * 1000)
                 if ts_ms <= last_ts_ms:
                     ts_ms = last_ts_ms + 1
                 last_ts_ms = ts_ms
+                # Detect the face (landmarks and, if on, blendshapes).
                 result = detector.detect_for_video(mp_image, ts_ms)
                 # Recalibrate is honoured even while the face is lost:
                 # this check must not sit behind the landmarks test, or
@@ -256,26 +276,31 @@ class GestureWorker(threading.Thread):
                     if self.preview:
                         draw_preview(frame, None, w, h)
                     continue
+                # Face found: compute features and the mouth score for this frame.
                 self.face_seen = True
                 feats = compute_features(result.face_landmarks[0], w, h)
                 now = time.monotonic()
                 jaw = jaw_open_score(result) if use_mouth else None
 
+                # Phase 1: calibrate on the first seconds of neutral sitting.
                 if not calibrated:
                     if calib_start is None:
                         calib_start = now
                     calib_feats.append(feats)
                     if jaw is not None:
                         calib_jaw.append(jaw)
+                    # Seconds of calibration left.
                     left = max(0.0, self.calib_seconds - (now - calib_start))
                     self.status = (f"CALIBRATING — sit neutral, look at the "
                                    f"screen… {left:.1f} s")
+                    # Time is up and enough frames collected: set the user's baselines.
                     if left <= 0 and len(calib_feats) >= 30:
                         stream.calibrate(calib_feats)
                         if use_mouth:
                             mouth.calibrate(calib_jaw)
                         calibrated = True
                         self.status = "Calibrated — gestures are live"
+                # Phase 2: feed the frame to the gesture predictor.
                 else:
                     event = stream.update(feats, timestamp=now)
                     self.probs = stream.last_smoothed or {}
@@ -284,6 +309,7 @@ class GestureWorker(threading.Thread):
                         # stream still took its 1 s lockout, which is
                         # harmless.)
                         event = None
+                    # Check whether a held mouth-open is ready to type.
                     mouth_ready = use_mouth and mouth.update(jaw, now)
                     if (event is None and mouth_ready
                             and stream.state == "ARMED"):
@@ -308,8 +334,10 @@ class GestureWorker(threading.Thread):
                         "RECOVERING": "Recovering from a tracking loss — "
                                       "sit neutral to re-arm",
                     }[stream.state]
+                # Update the preview with this frame's annotations.
                 if self.preview:
                     draw_preview(frame, result.face_landmarks[0], w, h)
+        # Always release the camera and detector when the thread ends.
         finally:
             cap.release()
             detector.close()
@@ -320,10 +348,12 @@ KEY_BG = "#e8e8e8"        # idle key
 HIGHLIGHT_BG = "#ffd54f"  # key under the scan highlight
 
 
+# The keyboard window: shows the rows, runs the scan, and types the selected key.
 class FaceKeysApp:
     def __init__(self, root: tk.Tk, worker: GestureWorker,
                  scan_ms: int = 1500, first_ms: int = 3000,
                  alpha: float = 0.75):
+        # Scan timing, current row and key, and pause state.
         self.root = root
         self.worker = worker
         self.scan_ms = scan_ms
@@ -334,12 +364,14 @@ class FaceKeysApp:
         self.paused = True           # start safe; Resume when doc focused
         self._scan_after = None
 
+        # Window settings: title, always on top, see-through, fixed size.
         root.title("FaceKeys")
         root.attributes("-topmost", True)
         root.attributes("-alpha", alpha)  # translucent: see the doc behind
         root.resizable(False, False)
         root.after(100, lambda: make_no_activate(root))
 
+        # Top status lines: camera/calibration status and paused/live state.
         self.status_var = tk.StringVar(value="Starting…")
         tk.Label(root, textvariable=self.status_var, anchor="w",
                  font=("Segoe UI", 10)).pack(fill="x", padx=8, pady=(6, 0))
@@ -348,6 +380,7 @@ class FaceKeysApp:
         tk.Label(root, textvariable=self.state_var, anchor="w",
                  font=("Segoe UI", 10, "bold")).pack(fill="x", padx=8)
 
+        # Build the three rows of keys.
         self.buttons = []
         grid = tk.Frame(root)
         grid.pack(padx=8, pady=6)
@@ -372,6 +405,7 @@ class FaceKeysApp:
                 row_btns.append(b)
             self.buttons.append(row_btns)
 
+        # Bottom controls: Pause/Resume, Recalibrate, Quit, and the last key sent.
         controls = tk.Frame(root)
         controls.pack(fill="x", padx=8, pady=(0, 8))
         self.pause_btn = tk.Button(controls, text="Resume",
@@ -389,32 +423,40 @@ class FaceKeysApp:
         # GestureWorker.draw_preview for why the worker can't do it).
         self._preview_label = None
         self._preview_shown = None
+        # Open a second window for the camera preview if enabled.
         if worker.preview:
             win = tk.Toplevel(root)
             win.title("FaceKeys preview")
             self._preview_label = tk.Label(win)
             self._preview_label.pack()
 
+        # Start the 50 ms update loop.
         self._poll()
 
     # ---------------------------------------------------------- events
+    # Every 50 ms: handle new gesture events, refresh the status, show the newest preview frame.
     def _poll(self) -> None:
+        # Handle every event the camera thread has queued since the last poll.
         try:
             while True:
                 self._handle_event(self.worker.event_queue.get_nowait())
         except queue.Empty:
             pass
+        # Refresh the status line and preview, then schedule the next poll.
         self.status_var.set(self.worker.status)
         self._show_preview()
         self.root.after(50, self._poll)
 
+    # Show the newest annotated camera frame in the preview window.
     def _show_preview(self) -> None:
         frame = self.worker.preview_frame
+        # Nothing to do if the preview is off, has no frame yet, or the frame is unchanged.
         if (self._preview_label is None or frame is None
                 or frame is self._preview_shown):
             return
         import base64
         import cv2
+        # Encode the frame as PNG, which Tk can display directly.
         ok, png = cv2.imencode(".png", frame)
         if not ok:
             return
@@ -427,7 +469,9 @@ class FaceKeysApp:
         self._preview_label.image = img   # keep a reference alive
         self._preview_shown = frame
 
+    # React to one gesture: jump to a row, or type the highlighted key.
     def _handle_event(self, label: str) -> None:
+        # Row gesture: jump to that row and start scanning from its first key.
         if label in ROW_OF_GESTURE:
             self.current_row = ROW_OF_GESTURE[label]
             self.in_row = True
@@ -436,12 +480,14 @@ class FaceKeysApp:
             self._restart_scan(first=True)
             self.state_var.set(f"Row {self.current_row + 1} — scanning…"
                                + ("  (PAUSED)" if self.paused else ""))
+        # SELECT: type the key under the highlight (only once a row is chosen).
         elif label == "SELECT" and self.in_row:
             item = ROWS[self.current_row][self.scan_index]
             self._pick(item)
 
     def _mouse_pick(self, item: str) -> None:
         # Clicking a letter/control sends it directly (test + fallback).
+        # Find the clicked key's row and position, highlight it, and type it.
         for r, row in enumerate(ROWS):
             if item in row:
                 self.current_row, self.in_row = r, True
@@ -449,6 +495,7 @@ class FaceKeysApp:
         self._highlight()
         self._pick(item)
 
+    # Type one key, unless the keyboard is paused.
     def _pick(self, item: str) -> None:
         if self.paused:
             self.last_var.set(f"(paused) {item} not sent")
@@ -458,6 +505,7 @@ class FaceKeysApp:
         self._restart_scan(first=True)   # rescan this row from the top
 
     # ---------------------------------------------------------- scanning
+    # Colour the highlighted key yellow (pressed in) and all others grey.
     def _highlight(self) -> None:
         for r, row_btns in enumerate(self.buttons):
             for c, b in enumerate(row_btns):
@@ -474,11 +522,13 @@ class FaceKeysApp:
         # build-up — together ~2 s, longer than one scan step. Without
         # the grace, the highlight always steps past the first letter
         # before the lean can land (reported Nov 30).
+        # Cancel any pending scan step, then schedule the next one.
         if self._scan_after is not None:
             self.root.after_cancel(self._scan_after)
         delay = self.first_ms if first else self.scan_ms
         self._scan_after = self.root.after(delay, self._advance)
 
+    # Move the highlight one key to the right, wrapping at the end of the row.
     def _advance(self) -> None:
         # The highlight only advances while the camera actually sees a
         # face — a covered or lost camera must not look "live".
@@ -488,6 +538,7 @@ class FaceKeysApp:
         self._scan_after = self.root.after(self.scan_ms, self._advance)
 
     # ---------------------------------------------------------- controls
+    # Switch between PAUSED (nothing typed) and LIVE.
     def _toggle_pause(self) -> None:
         self.paused = not self.paused
         self.pause_btn.configure(text="Pause" if not self.paused else "Resume")
@@ -495,15 +546,19 @@ class FaceKeysApp:
                            if not self.paused else
                            "PAUSED — gestures move the highlight only")
 
+    # Ask the camera thread to recalibrate on its next frame.
     def _recalibrate(self) -> None:
         self.worker.recalibrate_requested = True
 
+    # Stop the camera thread and close the window.
     def _quit(self) -> None:
         self.worker.stop_requested = True
         self.root.destroy()
 
 
+# Parse options, start the camera thread, and run the keyboard window.
 def main() -> None:
+    # Command-line options.
     ap = argparse.ArgumentParser(description="FaceKeys system-wide keyboard.")
     ap.add_argument("--model", type=Path, default=Path("facekeys_rf_startup3.joblib"))
     ap.add_argument("--camera", type=int, default=0)
@@ -529,14 +584,17 @@ def main() -> None:
                     help="Keyboard window opacity, 0.2 (very see-through) "
                          "to 1.0 (solid).")
     args = ap.parse_args()
+    # Keep opacity between 0.2 and 1.0 so the window never disappears.
     args.alpha = min(1.0, max(0.2, args.alpha))
 
+    # Queue that carries gesture events from the camera thread to the window.
     events: "queue.Queue[str]" = queue.Queue()
     worker = GestureWorker(str(args.model), args.camera,
                            args.calib_seconds, events, preview=args.preview,
                            select_mode=args.select)
     worker.start()
 
+    # Create the window and run Tk's event loop (blocks until Quit).
     root = tk.Tk()
     FaceKeysApp(root, worker, scan_ms=args.scan_ms, first_ms=args.first_ms,
                 alpha=args.alpha)

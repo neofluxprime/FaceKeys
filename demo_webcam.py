@@ -1,3 +1,4 @@
+# OpenCV, for webcam capture and display.
 import cv2
 
 
@@ -9,10 +10,12 @@ if not cap.isOpened():
     print("Error: Could not open webcam.")
     exit()
 
+# Main loop: show frames until q is pressed or the camera fails.
 while True:
     # Capture one frame from the webcam
     success, frame = cap.read()
 
+    # Stop if the camera stops delivering frames.
     if not success:
         print("Error: Could not read frame.")
         break

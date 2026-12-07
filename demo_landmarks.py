@@ -1,3 +1,4 @@
+# OpenCV and MediaPipe.
 import cv2
 import mediapipe as mp
 from mediapipe.tasks import python
@@ -6,6 +7,7 @@ from mediapipe.tasks.python import vision
 # Load our pretrained face landmark model
 model_path = "models/face_landmarker.task" # relative path 
 
+# Detector settings: video stream mode, track one face.
 options = vision.FaceLandmarkerOptions(
     base_options=python.BaseOptions(model_asset_path=model_path),
     running_mode=vision.RunningMode.VIDEO,
@@ -23,11 +25,15 @@ if not cap.isOpened():
     detector.close()
     raise SystemExit
 
+# Timing, for MediaPipe timestamps.
 import time
 
+# Reference time for MediaPipe timestamps.
 start_time = time.monotonic()
 
+# Main loop: one iteration per webcam frame.
 while True:
+    # Grab a frame from the webcam.
     success, frame = cap.read()
 
     if not success:
@@ -49,9 +55,12 @@ while True:
     # Detect facial landmarks
     result = detector.detect_for_video(mp_image, timestamp_ms)
 
+    # If a face was found, draw its landmarks.
     if result.face_landmarks:
+        # Landmarks of the first (only) face.
         landmarks = result.face_landmarks[0]
 
+        # Frame size in pixels, to convert normalised coordinates.
         height, width = frame.shape[:2]
 
         # Draw a dot for every facial landmark
@@ -61,11 +70,14 @@ while True:
 
             cv2.circle(frame, (x, y), 1, (0, 255, 0), -1)
 
+    # Show the frame in a window.
     cv2.imshow("FaceKeys - Facial Landmarks", frame)
 
+    # Press q to quit.
     if cv2.waitKey(1) & 0xFF == ord("q"):
         break
 
+# Release the webcam, detector and windows.
 cap.release()
 detector.close()
 cv2.destroyAllWindows()
